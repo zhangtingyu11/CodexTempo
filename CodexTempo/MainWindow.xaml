@@ -72,6 +72,20 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <DataTemplate x:Key="QuotaValueTemplate">
+      <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" ToolTip="{Binding Detail}">
+        <TextBlock x:Name="Amount" Text="{Binding Percent}" FontSize="24" FontWeight="SemiBold"
+                   HorizontalAlignment="Center" Foreground="{DynamicResource Ink}"/>
+        <TextBlock x:Name="Detail" Text="{Binding Reset}" FontSize="10.5" HorizontalAlignment="Center"
+                   Foreground="{DynamicResource Muted}"/>
+      </StackPanel>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=ContentControl}}" Value="Compact">
+          <Setter TargetName="Amount" Property="FontSize" Value="15"/>
+          <Setter TargetName="Detail" Property="Visibility" Value="Collapsed"/>
+        </DataTrigger>
+      </DataTemplate.Triggers>
+    </DataTemplate>
   </Window.Resources>
 
   <Border x:Name="WidgetShell" Margin="12" CornerRadius="18"
@@ -98,6 +112,9 @@
                      Foreground="{DynamicResource Ink}" VerticalAlignment="Center"/>
         </StackPanel>
         <StackPanel Grid.Column="1" Orientation="Horizontal">
+          <Button x:Name="SourceButton" Style="{StaticResource ChromeButton}" Width="68"
+                  FontFamily="Segoe UI" Content="总览 ▾" Click="SourceButton_Click"
+                  AutomationProperties.Name="切换额度来源" ToolTip="选择额度视图"/>
           <Button x:Name="PinButton" Style="{StaticResource ChromeButton}" Content="&#xE840;"
                   ToolTip="已置顶，点击取消" Click="PinButton_Click"/>
           <Button Style="{StaticResource ChromeButton}" Content="&#xE921;"
@@ -107,7 +124,7 @@
         </StackPanel>
       </Grid>
 
-      <Grid Grid.Row="1" Margin="20,6,20,0">
+      <Grid x:Name="AdvicePanel" Grid.Row="1" Margin="20,6,20,0">
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto"/>
           <RowDefinition Height="*"/>
@@ -155,9 +172,6 @@
           </StackPanel>
         </Border>
 
-        <Border x:Name="CompactDivider" Grid.Column="1" Width="1" Margin="5,0"
-                Background="{DynamicResource Hairline}" Visibility="Collapsed"/>
-
         <Border x:Name="WeekCard" Grid.Column="2" Padding="15,13" CornerRadius="14"
                 Background="{DynamicResource CardBackground}"
                 BorderBrush="{DynamicResource CardBorder}" BorderThickness="1">
@@ -176,32 +190,40 @@
         </Border>
       </Grid>
 
-      <Grid x:Name="VerticalLimitsPanel" Grid.Row="2" Margin="10,5,10,4" Visibility="Collapsed">
-        <Grid.RowDefinitions>
-          <RowDefinition Height="*"/>
-          <RowDefinition Height="5"/>
-          <RowDefinition Height="*"/>
-        </Grid.RowDefinitions>
-        <StackPanel VerticalAlignment="Center">
-          <Grid Margin="0,0,0,2">
-            <TextBlock Text="5 小时" FontSize="10.5" Foreground="{DynamicResource Muted}"/>
-            <TextBlock Text="{Binding Text, ElementName=FivePercent}" HorizontalAlignment="Right"
-                       FontWeight="SemiBold" FontSize="16" Foreground="{DynamicResource Ink}"/>
-          </Grid>
-          <TextBlock Text="{Binding Text, ElementName=FiveReset}" FontSize="9.5"
-                     Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis"/>
-        </StackPanel>
-        <Border Grid.Row="1" Height="1" Background="{DynamicResource Hairline}" VerticalAlignment="Center"/>
-        <StackPanel Grid.Row="2" VerticalAlignment="Center">
-          <Grid Margin="0,0,0,2">
-            <TextBlock Text="本周" FontSize="10.5" Foreground="{DynamicResource Muted}"/>
-            <TextBlock Text="{Binding Text, ElementName=WeekPercent}" HorizontalAlignment="Right"
-                       FontWeight="SemiBold" FontSize="16" Foreground="{DynamicResource Ink}"/>
-          </Grid>
-          <TextBlock Text="{Binding Text, ElementName=WeekReset}" FontSize="9.5"
-                     Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis"/>
-        </StackPanel>
-      </Grid>
+      <Border x:Name="Overview" Grid.Row="1" Grid.RowSpan="2" Margin="20,8,20,0" Padding="12,9"
+              CornerRadius="12" Background="{DynamicResource CardBackground}">
+        <Grid>
+          <Grid.Resources>
+            <Style TargetType="TextBlock">
+              <Setter Property="VerticalAlignment" Value="Center"/>
+              <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
+              <Setter Property="FontSize" Value="12"/>
+            </Style>
+            <Style TargetType="ContentControl">
+              <Setter Property="ContentTemplate" Value="{StaticResource QuotaValueTemplate}"/>
+              <Setter Property="HorizontalContentAlignment" Value="Center"/>
+              <Setter Property="VerticalContentAlignment" Value="Center"/>
+              <Setter Property="Tag" Value="{Binding Tag, ElementName=Overview}"/>
+            </Style>
+          </Grid.Resources>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="1"/><RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <TextBlock Text="剩余" FontSize="11"/>
+          <TextBlock Grid.Column="1" Text="5 小时" HorizontalAlignment="Center"/>
+          <TextBlock Grid.Column="2" Text="每周" HorizontalAlignment="Center"/>
+          <TextBlock Grid.Row="1" Text="Codex" FontWeight="SemiBold" Foreground="{DynamicResource Ink}"/>
+          <ContentControl Grid.Row="1" Grid.Column="1" x:Name="CodexFive"/>
+          <ContentControl Grid.Row="1" Grid.Column="2" x:Name="CodexWeek"/>
+          <Border Grid.Row="2" Grid.ColumnSpan="3" Background="{DynamicResource Hairline}"/>
+          <TextBlock Grid.Row="3" Text="Gemini" FontWeight="SemiBold" Foreground="{DynamicResource Ink}"/>
+          <ContentControl Grid.Row="3" Grid.Column="1" x:Name="GeminiFive"/>
+          <ContentControl Grid.Row="3" Grid.Column="2" x:Name="GeminiWeek"/>
+        </Grid>
+      </Border>
 
       <Grid Grid.Row="3" Margin="20,9,20,13">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">

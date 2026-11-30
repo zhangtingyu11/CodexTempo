@@ -6,6 +6,12 @@
 
 ![Codex Tempo 界面](assets/app-preview.png)
 
+## Windows 上监控 Gemini
+
+打开并登录 Google Antigravity 桌面应用。Windows 小组件默认在总览中并排对照 5 小时和每周剩余额度，Codex 和 Gemini 各占一行，每 10 秒独立刷新。点击顶部视图菜单可单独查看 Codex 节奏建议或 Gemini 详情。
+
+点击收起按钮或将窗口拖到屏幕边缘，即可在紧凑模式下同时看到四个余额。将鼠标停在百分比上可查看重置时间和快照时间，双击可展开。重启小组件会恢复上次的紧凑模式和停靠边缘。某一来源暂时不可用时，对应位置显示「—」。
+
 ## 下载
 
 [下载最新版 Windows 安装包](https://github.com/zhangtingyu11/CodexTempo/releases/latest/download/CodexTempo-Setup-x64.exe)
@@ -57,6 +63,10 @@ Windows 与 macOS 使用统一的 Apple 灰、系统蓝、额度卡片和蓝色�
 Codex Tempo is a lightweight Windows and macOS desktop widget for keeping an eye on your Codex usage limits.
 
 It queries the local Codex App Server every 10 seconds, shows the remaining 5-hour and weekly allowance, and suggests a comfortable daily pace so the weekly allowance lasts until reset.
+
+### Gemini on Windows
+
+Sign in to the Antigravity desktop app. The Windows overview and compact widget show one row each for Codex and Gemini, with five-hour and weekly remaining allowances. Sources refresh independently every ten seconds. Dock to any screen edge for compact mode, hover over a value for reset information, or double-click to expand. Use the header menu to open an individual provider’s details.
 
 ### Download
 

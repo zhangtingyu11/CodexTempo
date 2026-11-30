@@ -46,13 +46,16 @@ public partial class App : System.Windows.Application
         }
 
         var dumpIndex = Array.FindIndex(e.Args, x =>
-            x.Equals("--dump-usage", StringComparison.OrdinalIgnoreCase));
+            x.Equals("--dump-usage", StringComparison.OrdinalIgnoreCase) ||
+            x.Equals("--dump-gemini", StringComparison.OrdinalIgnoreCase));
         if (dumpIndex >= 0 && dumpIndex + 1 < e.Args.Length)
         {
             try
             {
                 using var reader = new CodexUsageProvider();
-                var snapshot = Task.Run(() => reader.ReadLatestAsync()).GetAwaiter().GetResult();
+                var snapshot = e.Args[dumpIndex].Equals("--dump-gemini", StringComparison.OrdinalIgnoreCase)
+                    ? Task.Run(AntigravityUsageReader.ReadLatestAsync).GetAwaiter().GetResult()
+                    : Task.Run(() => reader.ReadLatestAsync()).GetAwaiter().GetResult();
                 File.WriteAllText(e.Args[dumpIndex + 1],
                     JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true }));
                 Environment.Exit(snapshot is null ? 1 : 0);
@@ -69,6 +72,8 @@ public partial class App : System.Windows.Application
         {
             Environment.Exit(
                 RecommendationEngine.RunSelfTest() &&
+                AntigravityUsageReader.RunSelfTest() &&
+                GeminiQuotaWindow.RunSelfTest() &&
                 CodexAppServerClient.RunSelfTest() &&
                 CodexUsageProvider.RunSelfTest() &&
                 UsageCache.RunSelfTest() &&

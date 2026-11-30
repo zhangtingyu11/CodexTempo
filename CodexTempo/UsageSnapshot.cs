@@ -2,6 +2,8 @@ namespace CodexTempo;
 
 public sealed record LimitWindow(double UsedPercent, int WindowMinutes, DateTimeOffset ResetsAt)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IncreasePending { get; init; }
     public double RemainingPercent => Math.Clamp(100 - UsedPercent, 0, 100);
     public TimeSpan TimeRemaining(DateTimeOffset now) =>
         ResetsAt > now ? ResetsAt - now : TimeSpan.Zero;

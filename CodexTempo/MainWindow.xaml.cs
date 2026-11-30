@@ -18,7 +18,14 @@ public partial class MainWindow : Window
     private readonly CodexUsageProvider _reader = new();
     private readonly DispatcherTimer _timer;
     private readonly DispatcherTimer _positionSaveTimer;
-    private bool _refreshing;
+    private readonly HashSet<bool> _refreshingSources = new();
+    private enum QuotaView { Both, Codex, Gemini }
+    private QuotaView _view;
+    private UsageSnapshot? _codexSnapshot;
+    private UsageSnapshot? _geminiSnapshot;
+    private readonly GeminiQuotaWindow _geminiFive = new();
+    private readonly GeminiQuotaWindow _geminiWeek = new();
+    private const string SourceSettingsKey = @"HKEY_CURRENT_USER\Software\CodexTempo";
     private bool _isDark;
     private bool _isPinned = true;
     private bool _isDocked;
@@ -30,10 +37,10 @@ public partial class MainWindow : Window
     private PaceTone _currentTone = PaceTone.Waiting;
     private const double FullWidth = 420;
     private const double FullHeight = 340;
-    private const double HorizontalCompactWidth = 244;
-    private const double HorizontalCompactHeight = 58;
-    private const double VerticalCompactWidth = 150;
-    private const double VerticalCompactHeight = 112;
+    private const double HorizontalCompactWidth = 212;
+    private const double HorizontalCompactHeight = 80;
+    private const double VerticalCompactWidth = 174;
+    private const double VerticalCompactHeight = 88;
     private const double EdgeTouchSlop = 6;
     private const double UndockDistance = 48;
 
@@ -102,9 +109,17 @@ public partial class MainWindow : Window
         {
             Loaded += async (_, _) =>
             {
-                if (_reader.StartupSnapshot is { } cached) DisplaySnapshot(cached);
-                await RefreshAsync();
+                Enum.TryParse(ReadPreference("QuotaView"), out _view);
+                _codexSnapshot = _reader.StartupSnapshot;
+                RenderOverviewRow(false);
+                RenderOverviewRow(true);
+                ApplyView();
+                if (Environment.GetCommandLineArgs().Contains("--start-compact"))
+                    DockToNearestEdge();
+                else if (Enum.TryParse<DockEdge>(ReadPreference("CompactEdge"), out var edge) && Enum.IsDefined(edge))
+                    DockToEdge(edge);
                 _timer.Start();
+                await RefreshAsync();
             };
         }
         SourceInitialized += (_, _) => ApplyPinnedState();
@@ -126,30 +141,111 @@ public partial class MainWindow : Window
         Closing += OnClosing;
     }
 
-    private async Task RefreshAsync()
+    private static string? ReadPreference(string name)
     {
-        if (_refreshing) return;
-        _refreshing = true;
+        try { return Registry.GetValue(SourceSettingsKey, name, null) as string; }
+        catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or System.IO.IOException) { return null; }
+    }
+
+    private void SavePreference(string name, string value)
+    {
+        if (_previewMode) return;
+        try { Registry.SetValue(SourceSettingsKey, name, value); }
+        catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or System.IO.IOException) { }
+    }
+
+    private void SourceButton_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = new System.Windows.Controls.ContextMenu();
+        foreach (var view in Enum.GetValues<QuotaView>())
+        {
+            var item = new MenuItem { Header = ViewName(view), IsChecked = view == _view };
+            item.Click += (_, _) =>
+            {
+                _view = view;
+                SavePreference("QuotaView", view.ToString());
+                ApplyView();
+            };
+            menu.Items.Add(item);
+        }
+        menu.PlacementTarget = SourceButton;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    private static string ViewName(QuotaView view) => view == QuotaView.Both ? "总览" : view.ToString();
+
+    private void ApplyView()
+    {
+        var overview = _isDocked || _view == QuotaView.Both;
+        Overview.Visibility = overview ? Visibility.Visible : Visibility.Collapsed;
+        AdvicePanel.Visibility = LimitsPanel.Visibility = overview ? Visibility.Collapsed : Visibility.Visible;
+        SourceButton.Content = $"{ViewName(_view)} ▾";
+        if (overview)
+        {
+            SyncLabel.Text = "Codex + Gemini";
+            var activeSources = (_codexSnapshot is null ? 0 : 1) + (_geminiSnapshot is null ? 0 : 1);
+            StatusDot.Fill = Brush(activeSources switch { 0 => "#8E8E93", 1 => "#FF9F0A", _ => "#34C759" });
+            FooterLabel.Text = "每 10 秒刷新";
+            return;
+        }
+        var snapshot = _view == QuotaView.Codex ? _codexSnapshot : _geminiSnapshot;
+        if (snapshot is null) { ShowUnavailable(); return; }
+        if (_view == QuotaView.Codex) { DisplaySnapshot(snapshot); return; }
+        var now = DateTimeOffset.Now;
+        AdviceTitle.Text = "Gemini 剩余额度";
+        AdviceDetail.Text = "Antigravity · Gemini 模型共享额度";
+        AdviceDetail.ToolTip = RatePill.ToolTip = null;
+        RateLabel.Text = "Gemini";
+        ApplyTone(PaceTone.Calm);
+        UpdateLimit(snapshot.FiveHour, FivePercent, FiveProgress, FiveReset, now, gemini: true);
+        UpdateLimit(snapshot.Week, WeekPercent, WeekProgress, WeekReset, now, gemini: true);
+        StatusDot.Fill = Brush("#34C759");
+        SyncLabel.Text = $"额度查询 · {snapshot.CapturedAt:HH:mm:ss}";
+    }
+
+    private Task RefreshAsync() => Task.WhenAll(RefreshSourceAsync(false), RefreshSourceAsync(true));
+
+    private async Task RefreshSourceAsync(bool gemini)
+    {
+        if (!_refreshingSources.Add(gemini)) return;
+        UsageSnapshot? latest;
         try
         {
-            var snapshot = await _reader.ReadLatestAsync();
-            if (snapshot is null)
-            {
-                ShowUnavailable();
-                return;
-            }
+            latest = gemini ? await Task.Run(AntigravityUsageReader.ReadLatestAsync) : await _reader.ReadLatestAsync();
+        }
+        catch { latest = null; }
+        finally { _refreshingSources.Remove(gemini); }
+        if (gemini)
+        {
+            var now = DateTimeOffset.Now;
+            var five = _geminiFive.Observe(latest?.FiveHour, now);
+            var week = _geminiWeek.Observe(latest?.Week, now);
+            _geminiSnapshot = latest is null ? null : latest with { FiveHour = five, Week = week };
+        }
+        else _codexSnapshot = latest;
+        RenderOverviewRow(gemini);
+        ApplyView();
+    }
 
-            DisplaySnapshot(snapshot);
-        }
-        catch
+    private sealed record QuotaValue(string Percent, string Reset, string Detail);
+
+    private void RenderOverviewRow(bool gemini)
+    {
+        var snapshot = gemini ? _geminiSnapshot : _codexSnapshot;
+        var source = gemini ? "Gemini" : "Codex";
+        var now = DateTimeOffset.Now;
+        QuotaValue Cell(LimitWindow? limit)
         {
-            SyncLabel.Text = "暂时无法读取 · 将自动重试";
-            StatusDot.Fill = Brush("#FF3B30");
+            if (limit is null)
+                return new("—", "暂无额度", gemini ? "等待 Antigravity 的额度数据" : "等待 Codex 的额度数据");
+            var percent = gemini ? GeminiQuotaWindow.PercentText(limit) : $"{limit.RemainingPercent:0}%";
+            var reset = $"{RecommendationEngine.FormatDuration(limit.TimeRemaining(now))}后重置";
+            if (limit.IncreasePending) return new(percent, "回升待确认", $"上次确认剩余 {percent} · {reset}，正在确认新额度");
+            return new(percent, reset, $"{source} 剩余 {percent} · {reset}\n快照时间 {snapshot!.CapturedAt.ToLocalTime():MM-dd HH:mm:ss}");
         }
-        finally
-        {
-            _refreshing = false;
-        }
+        (gemini ? GeminiFive : CodexFive).Content = Cell(snapshot?.FiveHour);
+        (gemini ? GeminiWeek : CodexWeek).Content = Cell(snapshot?.Week);
     }
 
     private void DisplaySnapshot(UsageSnapshot snapshot)
@@ -185,7 +281,7 @@ public partial class MainWindow : Window
         TextBlock percent,
         System.Windows.Controls.ProgressBar progress,
         TextBlock reset,
-        DateTimeOffset now)
+        DateTimeOffset now, bool gemini = false)
     {
         if (limit is null)
         {
@@ -194,9 +290,9 @@ public partial class MainWindow : Window
             reset.Text = "暂无快照";
             return;
         }
-        percent.Text = $"{limit.RemainingPercent:0}%";
+        percent.Text = gemini ? GeminiQuotaWindow.PercentText(limit) : $"{limit.RemainingPercent:0}%";
         progress.Value = limit.RemainingPercent;
-        reset.Text = $"{RecommendationEngine.FormatDuration(limit.TimeRemaining(now))} 后重置";
+        reset.Text = limit.IncreasePending ? "回升待确认" : $"{RecommendationEngine.FormatDuration(limit.TimeRemaining(now))} 后重置";
     }
 
     private void ApplyTone(PaceTone tone)
@@ -224,7 +320,10 @@ public partial class MainWindow : Window
     private void ShowUnavailable()
     {
         AdviceTitle.Text = "暂时无法获取额度";
-        AdviceDetail.Text = "请确认已登录 Codex 且网络可用，将自动重试";
+        AdviceDetail.Text = _view == QuotaView.Gemini ? "请打开 Antigravity 并登录，将自动重试" : "请确认已登录 Codex 且网络可用，将自动重试";
+        AdviceDetail.ToolTip = null;
+        RatePill.ToolTip = null;
+        if (_view == QuotaView.Gemini) AdviceTitle.Text = "等待 Gemini 额度";
         RateLabel.Text = "本地待命";
         ApplyTone(PaceTone.Waiting);
         SyncLabel.Text = "等待额度 · 每 10 秒重试";
@@ -241,17 +340,11 @@ public partial class MainWindow : Window
             new LimitWindow(42, 10080, now.AddDays(3.8)),
             now,
             "preview.jsonl");
-        var advice = RecommendationEngine.Recommend(sample, now);
-        AdviceTitle.Text = advice.Title;
-        AdviceDetail.Text = advice.Detail;
-        AdviceDetail.ToolTip = "今日已用量根据昨天最后一条额度快照与当前快照的差值估算；不是官方逐日账单。";
-        RateLabel.Text = advice.RateLabel;
-        RatePill.ToolTip = BuildPaceTooltip(advice);
-        ApplyTone(advice.Tone);
-        UpdateLimit(sample.FiveHour, FivePercent, FiveProgress, FiveReset, now);
-        UpdateLimit(sample.Week, WeekPercent, WeekProgress, WeekReset, now);
-        SyncLabel.Text = $"实时查询 · {DateTime.Now:HH:mm:ss}";
-        FooterLabel.Text = "每 10 秒查询实时额度";
+        _codexSnapshot = sample;
+        _geminiSnapshot = sample with { FiveHour = new(4, 300, now.AddHours(1)), Week = new(1, 10080, now.AddDays(6)) };
+        RenderOverviewRow(false);
+        RenderOverviewRow(true);
+        ApplyView();
     }
 
     public void PrepareCompactPreview() => DockToEdge(DockEdge.Right);
@@ -600,49 +693,21 @@ public partial class MainWindow : Window
     {
         _isDocked = true;
         _dockEdge = edge;
+        SavePreference("CompactEdge", edge.ToString());
         var isVertical = edge is DockEdge.Left or DockEdge.Right;
         HeaderRow.Height = new GridLength(0);
         AdviceRow.Height = new GridLength(0);
         LimitsRow.Height = new GridLength(1, GridUnitType.Star);
         FooterRow.Height = new GridLength(0);
-        LimitsPanel.Visibility = isVertical ? Visibility.Collapsed : Visibility.Visible;
-        VerticalLimitsPanel.Visibility = isVertical ? Visibility.Visible : Visibility.Collapsed;
-        FiveProgress.Visibility = Visibility.Collapsed;
-        WeekProgress.Visibility = Visibility.Collapsed;
-        FiveCard.Padding = new Thickness(0);
-        WeekCard.Padding = new Thickness(0);
-        FiveCard.Background = System.Windows.Media.Brushes.Transparent;
-        WeekCard.Background = System.Windows.Media.Brushes.Transparent;
-        FiveCard.BorderThickness = new Thickness(0);
-        WeekCard.BorderThickness = new Thickness(0);
-        CompactDivider.Visibility = isVertical ? Visibility.Collapsed : Visibility.Visible;
-        QuotaGap.Width = new GridLength(12);
-        FiveLimitHeader.Height = double.NaN;
-        WeekLimitHeader.Height = double.NaN;
-        FiveTitle.Text = "5 小时";
-        WeekTitle.Text = "本周";
-        FiveTitle.VerticalAlignment = VerticalAlignment.Center;
-        WeekTitle.VerticalAlignment = VerticalAlignment.Center;
-        FivePercent.HorizontalAlignment = System.Windows.HorizontalAlignment.Right;
-        WeekPercent.HorizontalAlignment = System.Windows.HorizontalAlignment.Right;
-        FivePercent.VerticalAlignment = VerticalAlignment.Center;
-        WeekPercent.VerticalAlignment = VerticalAlignment.Center;
-        FivePercent.FontSize = 16;
-        WeekPercent.FontSize = 16;
-        FivePercent.Foreground = (System.Windows.Media.Brush)FindResource("Ink");
-        WeekPercent.Foreground = (System.Windows.Media.Brush)FindResource("Ink");
-        FiveLimitHeader.Margin = new Thickness(0, 0, 0, 2);
-        WeekLimitHeader.Margin = new Thickness(0, 0, 0, 2);
-        FiveReset.Margin = new Thickness(0);
-        WeekReset.Margin = new Thickness(0);
-        FiveLimitStack.VerticalAlignment = VerticalAlignment.Center;
-        WeekLimitStack.VerticalAlignment = VerticalAlignment.Center;
+        Overview.Tag = "Compact";
+        Overview.Margin = new Thickness(0);
+        Overview.Padding = new Thickness(10, 3, 10, 3);
+        ApplyView();
         Width = isVertical ? VerticalCompactWidth : HorizontalCompactWidth;
         Height = isVertical ? VerticalCompactHeight : HorizontalCompactHeight;
         WidgetShell.Effect = null;
         WidgetShell.Margin = new Thickness(0);
         WidgetShell.CornerRadius = new CornerRadius(12);
-        LimitsPanel.Margin = new Thickness(10, 5, 10, 4);
         WidgetShell.ToolTip = "拖离屏幕边缘或双击，恢复完整面板";
 
         UpdateLayout();
@@ -677,6 +742,7 @@ public partial class MainWindow : Window
 
         var previousEdge = _dockEdge;
         _isDocked = false;
+        SavePreference("CompactEdge", "");
         HeaderRow.Height = new GridLength(54);
         AdviceRow.Height = new GridLength(76);
         LimitsRow.Height = new GridLength(142);
@@ -687,38 +753,10 @@ public partial class MainWindow : Window
             (System.Windows.Media.Effects.Effect)FindResource("SoftShadow");
         WidgetShell.Margin = new Thickness(12);
         WidgetShell.CornerRadius = new CornerRadius(18);
-        LimitsPanel.Visibility = Visibility.Visible;
-        VerticalLimitsPanel.Visibility = Visibility.Collapsed;
-        FiveProgress.Visibility = Visibility.Visible;
-        WeekProgress.Visibility = Visibility.Visible;
-        FiveCard.Padding = new Thickness(15, 13, 15, 13);
-        WeekCard.Padding = new Thickness(15, 13, 15, 13);
-        FiveCard.SetResourceReference(Border.BackgroundProperty, "CardBackground");
-        WeekCard.SetResourceReference(Border.BackgroundProperty, "CardBackground");
-        FiveCard.BorderThickness = new Thickness(1);
-        WeekCard.BorderThickness = new Thickness(1);
-        CompactDivider.Visibility = Visibility.Collapsed;
-        FiveLimitHeader.Height = 55;
-        WeekLimitHeader.Height = 55;
-        FiveLimitHeader.Margin = new Thickness(0, 0, 0, 7);
-        WeekLimitHeader.Margin = new Thickness(0, 0, 0, 7);
-        FiveReset.Margin = new Thickness(0, 8, 0, 0);
-        WeekReset.Margin = new Thickness(0, 8, 0, 0);
-        FiveTitle.Text = "5 小时额度";
-        WeekTitle.Text = "每周额度";
-        FiveTitle.VerticalAlignment = VerticalAlignment.Top;
-        WeekTitle.VerticalAlignment = VerticalAlignment.Top;
-        FivePercent.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
-        WeekPercent.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
-        FivePercent.VerticalAlignment = VerticalAlignment.Bottom;
-        WeekPercent.VerticalAlignment = VerticalAlignment.Bottom;
-        FivePercent.FontSize = 33;
-        WeekPercent.FontSize = 33;
-        FivePercent.Foreground = (System.Windows.Media.Brush)FindResource("Accent");
-        WeekPercent.Foreground = (System.Windows.Media.Brush)FindResource("Accent");
-        FiveLimitStack.VerticalAlignment = VerticalAlignment.Stretch;
-        WeekLimitStack.VerticalAlignment = VerticalAlignment.Stretch;
-        LimitsPanel.Margin = new Thickness(20, 8, 20, 0);
+        Overview.Tag = null;
+        Overview.Margin = new Thickness(20, 8, 20, 0);
+        Overview.Padding = new Thickness(12, 9, 12, 9);
+        ApplyView();
         WidgetShell.ToolTip = null;
 
         UpdateLayout();
